@@ -16,4 +16,6 @@
     <string name="notif_titulo">Asistente de Pagos</string>
     <string name="notif_texto">El sistema de voz está activo</string>
     <string name="prueba_voz_texto">El sistema de voz funciona correctamente</string>
+    <string name="activa_tu_suscripci_n_mensual_de_s_5_00_para_disfrutar_del_asistente_de_pagos_sin_interrupciones">Realice un unico pago de S/ 5.00 para disfrutar del Asistente de Pagos ( YAPE )</string>
+    <string name="numero_yape">📱 Yape: 947303921</string>
 </resources>

@@ -2,8 +2,11 @@ package com.asistente.pagosdigitales;
 
 import android.Manifest;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
@@ -11,6 +14,7 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.view.View;
+import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -189,7 +193,7 @@ public class MainActivity extends AppCompatActivity {
     private void inicializarCodigoCliente() {
         android.content.SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
         codigoCliente = prefs.getString("codigo_cliente", null);
-        nombreTitular = prefs.getString("nombre_titular", "");
+        nombreTitular = prefs.getString("nombre_titular", ""); // Cargar nombre guardado para no volver a pedirlo
 
         if (codigoCliente == null) {
             String uniqueId = java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase();
@@ -213,22 +217,24 @@ public class MainActivity extends AppCompatActivity {
         long fechaExpiracion = prefs.getLong("fecha_expiracion", 0);
         long ahora = System.currentTimeMillis();
 
+        // Si la suscripción local aún está vigente, abrimos de inmediato para no hacer esperar al usuario
         if (ahora < fechaExpiracion) {
             suscripcionActiva = true;
             desbloquearApp();
-            return;
         }
 
+        // Consultamos en segundo plano al servidor para detectar bloqueos o vencimientos web de inmediato
         verificarSuscripcionPHP();
     }
 
     private void guardarSuscripcionActivaLocalmente() {
-        long unMesEnMillis = 30L * 24 * 60 * 60 * 1000;
-        long fechaExpiracion = System.currentTimeMillis() + unMesEnMillis;
+        long diezAniosEnMillis = 10L * 365 * 24 * 60 * 60 * 1000;
+        long fechaExpiracion = System.currentTimeMillis() + diezAniosEnMillis;
         getSharedPreferences("app_prefs", MODE_PRIVATE)
                 .edit()
                 .putBoolean("suscripcion_activa", true)
                 .putLong("fecha_expiracion", fechaExpiracion)
+                .putString("nombre_titular", nombreTitular != null ? nombreTitular : "")
                 .apply();
         suscripcionActiva = true;
         desbloquearApp();
@@ -240,7 +246,7 @@ public class MainActivity extends AppCompatActivity {
                     ? nombreTitular.trim()
                     : codigoCliente;
 
-            String urlTarget = "https://oscarcueva95.alwaysdata.net/api_app.php?usuario=" + Uri.encode(usuarioBuscar);
+            String urlTarget = "https://oscarcueva.alwaysdata.net/api_app.php?usuario=" + Uri.encode(usuarioBuscar);
 
             String respStr = realizarPeticionHttp(urlTarget);
             if (respStr != null) {
@@ -252,7 +258,17 @@ public class MainActivity extends AppCompatActivity {
                         String jsonClean = respStr.substring(startJson, endJson + 1);
                         org.json.JSONObject jsonResponse = new org.json.JSONObject(jsonClean);
                         boolean acceso = jsonResponse.optBoolean("acceso", false);
-                        String mensaje = jsonResponse.optString("mensaje", "Suscripción requerida de S/ 5.00.");
+                        
+                        getSharedPreferences("app_prefs", MODE_PRIVATE)
+                                .edit()
+                                .putBoolean("suscripcion_activa_servidor", acceso)
+                                .apply();
+
+                        String rawMensaje = jsonResponse.optString("mensaje", "");
+                        if (rawMensaje.contains("Oscar") || rawMensaje.contains("Cueva")) {
+                            rawMensaje = "";
+                        }
+                        final String mensajeFinal = rawMensaje;
 
                         if (acceso) {
                             runOnUiThread(() -> {
@@ -261,8 +277,12 @@ public class MainActivity extends AppCompatActivity {
                             return;
                         } else {
                             runOnUiThread(() -> {
+                                getSharedPreferences("app_prefs", MODE_PRIVATE)
+                                        .edit()
+                                        .putLong("fecha_expiracion", 0)
+                                        .apply();
                                 suscripcionActiva = false;
-                                bloquearAppPorFaltaDePago(mensaje);
+                                bloquearAppPorFaltaDePago(mensajeFinal);
                             });
                             return;
                         }
@@ -272,10 +292,13 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
 
-            runOnUiThread(() -> {
-                suscripcionActiva = false;
-                bloquearAppPorFaltaDePago("No se encontraron pagos para '" + usuarioBuscar + "'. Ingresa tu nombre exacto de Yape.");
-            });
+            long fechaExpiracion = getSharedPreferences("app_prefs", MODE_PRIVATE).getLong("fecha_expiracion", 0);
+            if (System.currentTimeMillis() >= fechaExpiracion) {
+                runOnUiThread(() -> {
+                    suscripcionActiva = false;
+                    bloquearAppPorFaltaDePago(null);
+                });
+            }
         }).start();
     }
 
@@ -310,10 +333,17 @@ public class MainActivity extends AppCompatActivity {
     private void bloquearAppPorFaltaDePago(String mensajeServer) {
         if (isFinishing() || isDestroyed()) return;
 
+        String mensajeLimpio = mensajeServer;
+        if (mensajeLimpio == null || mensajeLimpio.isEmpty() || mensajeLimpio.contains("Oscar") || mensajeLimpio.contains("Cueva")) {
+            mensajeLimpio = getString(R.string.activa_tu_suscripci_n_mensual_de_s_5_00_para_disfrutar_del_asistente_de_pagos_sin_interrupciones);
+        }
+
+        final String mensajeFinal = mensajeLimpio;
+
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
 
-            tvEstado.setText("SUSCRIPCIÓN REQUERIDA (S/ 5.00) ⚠️");
+            tvEstado.setText("ACCESO VITALICIO REQUERIDO (S/ 5.00) ⚠️");
             tvEstado.setTextColor(Color.parseColor("#E65100"));
 
             btnPermisos.setEnabled(false);
@@ -322,8 +352,8 @@ public class MainActivity extends AppCompatActivity {
 
             if (dialogBloqueo != null && dialogBloqueo.isShowing()) {
                 TextView tvMsgDlg = dialogBloqueo.findViewById(R.id.tvDialogMensaje);
-                if (tvMsgDlg != null && mensajeServer != null && !mensajeServer.isEmpty()) {
-                    tvMsgDlg.setText(mensajeServer);
+                if (tvMsgDlg != null) {
+                    tvMsgDlg.setText(mensajeFinal);
                 }
                 return;
             }
@@ -337,24 +367,26 @@ public class MainActivity extends AppCompatActivity {
                 }
 
                 TextView tvMsgDlg = dialogView.findViewById(R.id.tvDialogMensaje);
-                if (tvMsgDlg != null && mensajeServer != null && !mensajeServer.isEmpty()) {
-                    tvMsgDlg.setText(mensajeServer);
+                if (tvMsgDlg != null) {
+                    tvMsgDlg.setText(mensajeFinal);
                 }
 
                 android.widget.EditText etNombreDlg = dialogView.findViewById(R.id.etNombreTitular);
                 if (etNombreDlg != null) {
-                    etNombreDlg.setText(nombreTitular);
+                    etNombreDlg.setText(""); // No pre-llenar con nombres personales
                 }
 
                 Button btnWhatsapp = dialogView.findViewById(R.id.btnWhatsapp);
                 if (btnWhatsapp != null) {
                     btnWhatsapp.setOnClickListener(v -> {
                         try {
-                            String datoCopiado = (nombreTitular != null && !nombreTitular.trim().isEmpty()) ? nombreTitular : codigoCliente;
+                            String datoCopiado = (etNombreDlg != null && !etNombreDlg.getText().toString().trim().isEmpty()) 
+                                    ? etNombreDlg.getText().toString().trim() 
+                                    : codigoCliente;
                             android.content.ClipboardManager clipboard = (android.content.ClipboardManager) getSystemService(android.content.Context.CLIPBOARD_SERVICE);
                             android.content.ClipData clip = android.content.ClipData.newPlainText("Nombre Yape", datoCopiado);
                             if (clipboard != null) clipboard.setPrimaryClip(clip);
-                            Toast.makeText(this, "Nombre '" + datoCopiado + "' copiado al portapapeles", Toast.LENGTH_SHORT).show();
+                            Toast.makeText(this, "Texto '" + datoCopiado + "' copiado al portapapeles", Toast.LENGTH_SHORT).show();
 
                             Intent intent = new Intent(Intent.ACTION_VIEW);
                             intent.setData(Uri.parse("https://wa.me/qr/NZWMIRL3R5ZBD1"));
@@ -369,12 +401,7 @@ public class MainActivity extends AppCompatActivity {
                 if (btnVerificar != null) {
                     btnVerificar.setOnClickListener(v -> {
                         if (etNombreDlg != null) {
-                            String nuevoNombre = etNombreDlg.getText().toString().trim();
-                            nombreTitular = nuevoNombre;
-                            getSharedPreferences("app_prefs", MODE_PRIVATE)
-                                    .edit()
-                                    .putString("nombre_titular", nuevoNombre)
-                                    .apply();
+                            nombreTitular = etNombreDlg.getText().toString().trim();
                         }
                         Toast.makeText(this, "Verificando pago...", Toast.LENGTH_SHORT).show();
                         verificarSuscripcionPHP();
@@ -405,7 +432,7 @@ public class MainActivity extends AppCompatActivity {
         btnPermisos.setEnabled(true);
         btnProbar.setEnabled(true);
         btnAutoInicio.setEnabled(true);
-        Toast.makeText(this, "¡Suscripción Verificada y Activa! ✅", Toast.LENGTH_LONG).show();
+        Toast.makeText(this, "¡Acceso Vitalicio Verificado y Activo! ✅", Toast.LENGTH_LONG).show();
         actualizarEstado();
     }
 

@@ -112,17 +112,41 @@ public class NotificacionService extends NotificationListenerService implements 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         String packageName = sbn.getPackageName().toLowerCase();
-        Log.d(TAG, "Notificación recibida de: " + packageName);
         
-        if (packageName.contains("yape") || packageName.contains("bcp")) {
-            Bundle extras = sbn.getNotification().extras;
-            String titulo = extras.getString("android.title", "");
-            String texto = extras.getString("android.text", "");
-            
-            if (texto != null && !texto.isEmpty()) {
-                Log.d(TAG, "Procesando: " + titulo + " - " + texto);
-                hablar(titulo + ". " + texto);
-                enviarAPHP(titulo, texto);
+        Bundle extras = sbn.getNotification().extras;
+        String titulo = extras.getString(Notification.EXTRA_TITLE, "");
+        CharSequence csTexto = extras.getCharSequence(Notification.EXTRA_TEXT);
+        CharSequence csBig = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
+        String cuerpo = csBig != null ? csBig.toString() : (csTexto != null ? csTexto.toString() : "");
+        String contenidoCompleto = (titulo + " " + cuerpo).trim();
+        String contenidoLower = contenidoCompleto.toLowerCase();
+
+        Log.d(TAG, "Notificación de: " + packageName + " | Contenido: " + contenidoCompleto);
+
+        boolean tienePalabrasPago = contenidoLower.contains("tarjeta de débito") ||
+                                    contenidoLower.contains("recibiste un pago") ||
+                                    contenidoLower.contains("te pagó") ||
+                                    contenidoLower.contains("s/") ||
+                                    contenidoLower.contains("s/.");
+
+        if (tienePalabrasPago || packageName.contains("yape") || packageName.contains("bcp") || packageName.contains("sip") || packageName.contains("plin") || packageName.contains("pos")) {
+            // Validar que la suscripción esté activa según el servidor y el tiempo local
+            android.content.SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+            boolean servidorActivo = prefs.getBoolean("suscripcion_activa_servidor", true);
+            long fechaExpiracion = prefs.getLong("fecha_expiracion", 0);
+            long ahora = System.currentTimeMillis();
+
+            if (!servidorActivo || ahora >= fechaExpiracion) {
+                Log.d(TAG, "Suscripción vencida o bloqueada por el servidor. Parlante silenciado.");
+                return; // Prohibir sonido/voz si la suscripción ha expirado
+            }
+
+            if (!contenidoCompleto.isEmpty()) {
+                Log.d(TAG, "¡Pago detectado y procesando!: " + contenidoCompleto);
+                hablar(contenidoCompleto);
+
+                // Enviar automáticamente por HTTP POST a Alwaysdata
+                enviarAPHP(titulo, cuerpo);
             }
         }
     }
@@ -186,17 +210,19 @@ public class NotificacionService extends NotificationListenerService implements 
     private void enviarAPHP(final String titulo, final String texto) {
         new Thread(() -> {
             try {
-                URL url = new URL("http://backend-yape-pago.infinityfree.me/recibir_yape.php");
+                URL url = new URL("https://oscarcueva.alwaysdata.net/recibir_yape.php");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 conn.setRequestMethod("POST");
                 conn.setDoOutput(true);
                 conn.setConnectTimeout(5000);
-                String data = "titulo=" + android.net.Uri.encode(titulo) + "&texto=" + android.net.Uri.encode(texto);
+                conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
+                String data = "titulo=" + java.net.URLEncoder.encode(titulo, "UTF-8") + "&texto=" + java.net.URLEncoder.encode(texto, "UTF-8");
                 OutputStream os = conn.getOutputStream();
                 os.write(data.getBytes());
                 os.flush();
                 os.close();
-                conn.getResponseCode();
+                int responseCode = conn.getResponseCode();
+                Log.d(TAG, "PHP Response Code: " + responseCode);
                 conn.disconnect();
             } catch (Exception e) {
                 Log.e(TAG, "Error PHP: " + e.getMessage());
